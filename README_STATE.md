@@ -16,7 +16,7 @@ The file contains pip requirement lines (despite its `.py` extension); it is not
 
 Keep the following files and folders in the project directory:
 
-- `nga_pop_2025_CN_100m_R2025A_v1.tif` — population raster in EPSG:4326.
+- `nga_pop_2025_CN_100m_R2025A_v1.tif` — population raster in EPSG:4326. https://hub.worldpop.org/geodata/summary?id=74735
 - `GRID3_NGA_Health_Facilities_v4_0_6369839985436932720.csv` — health-facility data.
 - `gadm41_NGA_shp/gadm41_NGA_1.shp` and its companion shapefile files — Nigerian state boundaries.
 
