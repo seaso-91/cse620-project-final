@@ -68,7 +68,7 @@ Supported names are Abia, Adamawa, Akwa Ibom, Anambra, Bauchi, Bayelsa, Benue, B
 | Property | Description |
 | --- | --- |
 | `geometry` | State boundary geometry, transformed to EPSG:4326. |
-| `population` | Two-dimensional NumPy array of population values clipped to the state boundary. |
+| `population` | Two-dimensional NumPy array of population values clipped to the state boundary. Missing cells use `-99999.0`. |
 | `clinics` | List of included clinic coordinates as `(longitude, latitude)` pairs. |
 | `clinic_radius` | Current coverage radius in kilometers. Assigning a new value recalculates clinic coverage. |
 | `uncovered_population` | Rounded sum of population cells not within the current clinic radius of an included clinic. |
@@ -113,3 +113,4 @@ plt.show()
 - The raster must use EPSG:4326 and be north-up and unrotated.
 - Distances are calculated in meters using a local Azimuthal Equidistant projection centered on the selected state; the public radius argument is in kilometers.
 - The `resolution` factor aggregates population by summing cells; it does not interpolate or average the source data.
+- Missing cells are excluded from population calculations and plots. Aggregated cells contain the sum of their valid source cells, or `-99999.0` if all source cells are missing.

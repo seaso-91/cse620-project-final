@@ -18,6 +18,8 @@ from scipy.spatial import cKDTree
 from shapely.geometry import Point
 from matplotlib.lines import Line2D
 
+POPULATION_NODATA = -99999.0
+
 class State:
     def __init__(self, name, clinic_radius=2.0, resolution=1):
         """Initialize a State object with population and clinic data.
@@ -106,7 +108,8 @@ class State:
 
     @property
     def uncovered_population(self):
-        return round(self._masked_population.sum())
+        valid = self._masked_population != POPULATION_NODATA
+        return round(self._masked_population[valid].sum())
 
     def _init_population(self):
         path = "nga_pop_2025_CN_100m_R2025A_v1.tif"
@@ -121,20 +124,24 @@ class State:
             image, transform = mask(
                 src, [self._geometry], crop=True, filled=False
             )
-            population = image[0].filled(0)
+            population = image[0].filled(POPULATION_NODATA)
 
         factor = self._resolution
         rows, cols = population.shape
         pad_rows = (-rows) % factor
         pad_cols = (-cols) % factor
-        population = np.pad(
-            population, ((0, pad_rows), (0, pad_cols))
-        )
+        valid = population != POPULATION_NODATA
+        padding = ((0, pad_rows), (0, pad_cols))
+        population = np.pad(np.where(valid, population, 0), padding)
+        valid = np.pad(valid, padding, constant_values=False)
 
         rows, cols = population.shape
-        population = population.reshape(
-            rows // factor, factor, cols // factor, factor
-        ).sum(axis=(1, 3), dtype=np.float64)
+        block_shape = (rows // factor, factor, cols // factor, factor)
+        population = population.reshape(block_shape).sum(
+            axis=(1, 3), dtype=np.float64
+        )
+        valid = valid.reshape(block_shape).any(axis=(1, 3))
+        population[~valid] = POPULATION_NODATA
 
         return population, transform * Affine.scale(factor)
 
@@ -192,11 +199,15 @@ class State:
 
     def _mask_population_near_clinic(self):
         covered = self._near_mask(self._clinic_tree, self._clinic_radius)
-        masked = np.where(covered, 0, self._population)
+        masked = np.where(
+            covered & (self._population != POPULATION_NODATA), 0, self._population
+        )
         self._masked_population = masked
 
     def _build_population_tree(self):
-        self._pop_indices = np.flatnonzero(self._population)
+        self._pop_indices = np.flatnonzero(
+            (self._population != 0) & (self._population != POPULATION_NODATA)
+        )
         if self._pop_indices.size == 0:
             self._population_tree = None
             return
@@ -272,19 +283,23 @@ class State:
             tuple: Matplotlib figure and axis objects.
         """
         data = self._masked_population if apply_mask else self._population
+        data = np.ma.masked_equal(data, POPULATION_NODATA)
+        population = np.ma.masked_equal(self._population, POPULATION_NODATA)
+        vmin = population.min() if population.count() else None
+        vmax = population.max() if population.count() else None
         fig, ax = plt.subplots(figsize=(10, 8))
         image = ax.imshow(
             data,
             extent=plotting_extent(data, self._transform),
             origin="upper",
             cmap="viridis",
-            vmin=self._population.min(),
-            vmax=self._population.max(),
+            vmin=vmin,
+            vmax=vmax,
         )
 
         if show_geometry:
             gpd.GeoSeries([self._geometry], crs="EPSG:4326").boundary.plot(
-                ax=ax, color="red"
+                ax=ax, color="black"
             )
         if show_clinic_radius and self._clinic_radius > 0 and self._clinics:
             longitude, latitude = zip(*self._clinics)
@@ -305,7 +320,7 @@ class State:
             )
         if show_clinics and self._clinics:
             x, y = zip(*self._clinics)
-            ax.scatter(x, y, s=8, c="cyan", label="Clinics")
+            ax.scatter(x, y, s=3, c="red", label="Clinics")
 
         if additional_clinic_locations is not None:
             coords = np.asarray(additional_clinic_locations, dtype=float)
@@ -323,9 +338,13 @@ class State:
                     or np.any(np.abs(coords[:, 1]) > 90)
                 ):
                     raise ValueError("Invalid longitude or latitude.")
-
-                ax.scatter(coords[:, 0], coords[:, 1], c="magenta",
-                        label="Additional clinics")
+                
+                ax.scatter(coords[:, 0], coords[:, 1], c="yellow",
+                        label="Additional clinics",
+                        marker="*",  # or 's', '^', etc.
+                        edgecolors="black",
+                        linewidths=1,
+                        s=400)
 
                 if self._clinic_radius > 0:
                     points = gpd.GeoSeries(
@@ -335,12 +354,12 @@ class State:
                     circles = points.to_crs(self._metric_crs).buffer(
                         self._clinic_radius * 1000
                     )
-                    circles.to_crs("EPSG:4326").boundary.plot(ax=ax, color="magenta")
+                    circles.to_crs("EPSG:4326").boundary.plot(ax=ax, linewidth=0.5, linestyle="--", color="magenta")
 
         handles, labels = ax.get_legend_handles_labels()
 
         if show_clinic_radius and self._clinic_radius > 0 and self._clinics:
-            handles.append(Line2D([], [], color="red", linestyle="--", linewidth=0.5))
+            handles.append(Line2D([], [], color="red", linestyle="--", linewidth=0.8))
             labels.append(f"Clinic radius")
 
         if handles:
@@ -364,3 +383,4 @@ class State:
         ax.set_ylim(bottom, top)
 
         return fig, ax
+
