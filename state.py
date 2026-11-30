@@ -20,8 +20,18 @@ from matplotlib.lines import Line2D
 
 POPULATION_NODATA = -99999.0
 
+DEFAULT_CLINIC_CAPACITY = 999999999
+
+
 class State:
-    def __init__(self, name, clinic_radius=2.0, resolution=1):
+    _MAX_ALLOCATION_ROUNDS = 100
+
+    @staticmethod
+    def _validate_capacity(capacity):
+        if isinstance(capacity, bool) or not isinstance(capacity, int) or capacity < 1:
+            raise ValueError("clinic_capacity must be a positive integer.")
+
+    def __init__(self, name, clinic_radius=2.0, resolution=1, clinic_capacity=DEFAULT_CLINIC_CAPACITY):
         """Initialize a State object with population and clinic data.
 
         Args:
@@ -32,12 +42,16 @@ class State:
                 'Osun' 'Oyo' 'Plateau' 'Rivers' 'Sokoto' 'Taraba' 'Yobe' 'Zamfara')
             clinic_radius (float): Radius around clinics to consider population covered.
             resolution (int): Resolution factor for population raster aggregation.
+            clinic_capacity (int): Number of people each clinic can cover. The default is
+                large enough that every clinic covers all population within its radius.
         """
         if isinstance(resolution, bool) or not isinstance(resolution, int) or resolution < 1:
             raise ValueError("resolution must be a positive integer.")
+        self._validate_capacity(clinic_capacity)
 
         self._name = name
         self._resolution = resolution
+        self._clinic_capacity = clinic_capacity
 
         states = gpd.read_file(r"gadm41_NGA_shp\gadm41_NGA_1.shp")
         if states.crs is None:
@@ -76,13 +90,6 @@ class State:
             )
             self._clinics = self._init_clinics()
 
-        if self._clinics:
-            lon, lat = np.array(self._clinics).T
-            x, y = self._projector.transform(lon, lat)
-            self._clinic_tree = cKDTree(np.column_stack((x, y)))
-        else:
-            self._clinic_tree = None
-            
         self.clinic_radius = clinic_radius
 
     @property
@@ -104,6 +111,16 @@ class State:
     @clinic_radius.setter
     def clinic_radius(self, radius):
         self._clinic_radius = round(radius, 3)
+        self._mask_population_near_clinic()
+
+    @property
+    def clinic_capacity(self):
+        return self._clinic_capacity
+
+    @clinic_capacity.setter
+    def clinic_capacity(self, capacity):
+        self._validate_capacity(capacity)
+        self._clinic_capacity = capacity
         self._mask_population_near_clinic()
 
     @property
@@ -178,31 +195,64 @@ class State:
             )
         return inside
 
-    def _near_mask(self, tree, distance):
-        """Find raster cell centers within distance kilometers of a tree point."""
-        rows, cols = self._population.shape
-        result = np.zeros((rows, cols), dtype=bool)
-        x = self._transform.c + (np.arange(cols) + 0.5) * self._transform.a
-
-        for start in range(0, rows, 128):
-            stop = min(start + 128, rows)
-            y = self._transform.f + (
-                np.arange(start, stop) + 0.5
-            ) * self._transform.e
-
-            xx, yy = np.meshgrid(x, y)
-            px, py = self._projector.transform(xx, yy)
-            distances, _ = tree.query(np.column_stack((px.ravel(), py.ravel())))
-            result[start:stop] = distances.reshape(xx.shape) <= distance * 1000
-
-        return result
-
     def _mask_population_near_clinic(self):
-        covered = self._near_mask(self._clinic_tree, self._clinic_radius)
-        masked = np.where(
-            covered & (self._population != POPULATION_NODATA), 0, self._population
-        )
+        """Reduce the uncovered population using each clinic's capacity."""
+        clinic_capacity = self._clinic_capacity
+        if not self._clinics:
+            self._masked_population = self._population.copy()
+            return
+
+        masked = self._population.astype(np.float64)
         self._masked_population = masked
+        if self._population_tree is None:
+            return
+
+        # (clinic, cell) pairs, found with a KD-tree instead of scanning the raster.
+        lon, lat = np.array(self._clinics).T
+        x, y = self._projector.transform(lon, lat)
+        reach = self._population_tree.query_ball_point(
+            np.column_stack((x, y)), self._clinic_radius * 1000
+        )
+        counts = np.fromiter((len(r) for r in reach), dtype=np.intp)
+        pair_clinic = np.repeat(np.arange(len(reach)), counts)
+        pair_tree = np.fromiter(
+            (i for r in reach for i in r), dtype=np.intp, count=counts.sum()
+        )
+        pair_cell = self._pop_indices[pair_tree]
+
+        flat = masked.ravel()  # view of masked
+        remaining = np.full(len(reach), float(clinic_capacity))
+        n_clinics = len(reach)
+
+        # All clinics act at once each round: a clinic splits its remaining
+        # capacity equally over cells in reach that still have people, and
+        # cells claimed by several clinics are shared out proportionally.
+        # Capacity left over after cells empty is redistributed next round.
+        for _ in range(self._MAX_ALLOCATION_ROUNDS):
+            has_people = flat[pair_cell] > 1e-9
+            open_cells = np.bincount(
+                pair_clinic[has_people], minlength=n_clinics
+            )
+            share = np.divide(
+                remaining, open_cells,
+                out=np.zeros(n_clinics), where=open_cells > 0,
+            )
+            request = np.where(has_people, share[pair_clinic], 0.0)
+            demand = np.bincount(pair_cell, weights=request, minlength=flat.size)
+            scale = np.divide(
+                flat, demand, out=np.ones(flat.size), where=demand > 0
+            )
+            grant = request * np.minimum(scale[pair_cell], 1.0)
+            used = grant.sum()
+            if used < 1e-6:
+                break
+            flat -= np.bincount(pair_cell, weights=grant, minlength=flat.size)
+            remaining -= np.bincount(pair_clinic, weights=grant, minlength=n_clinics)
+            np.maximum(flat, 0, out=flat)
+            if remaining.max() < 1e-6:
+                break
+
+        masked[self._population == POPULATION_NODATA] = POPULATION_NODATA
 
     def _build_population_tree(self):
         self._pop_indices = np.flatnonzero(
@@ -316,7 +366,7 @@ class State:
             circles = gpd.GeoSeries([unary_union(circles)], crs=self._metric_crs)
 
             circles.to_crs("EPSG:4326").boundary.plot(
-                ax=ax, color="red", linestyle="--", linewidth=0.5
+                ax=ax, color="red", linestyle="--", linewidth=1
             )
         if show_clinics and self._clinics:
             x, y = zip(*self._clinics)
@@ -354,18 +404,19 @@ class State:
                     circles = points.to_crs(self._metric_crs).buffer(
                         self._clinic_radius * 1000
                     )
-                    circles.to_crs("EPSG:4326").boundary.plot(ax=ax, linewidth=0.5, linestyle="--", color="magenta")
+                    circles.to_crs("EPSG:4326").boundary.plot(ax=ax, linewidth=1, linestyle="--", color="magenta")
 
         handles, labels = ax.get_legend_handles_labels()
 
         if show_clinic_radius and self._clinic_radius > 0 and self._clinics:
-            handles.append(Line2D([], [], color="red", linestyle="--", linewidth=0.8))
+            handles.append(Line2D([], [], color="red", linestyle="--", linewidth=1))
             labels.append(f"Clinic radius")
 
         if handles:
             ax.legend(handles, labels)
         if show_info:
-            txt = f"Clinic Radius: {self._clinic_radius} km, Uncovered population: {self.uncovered_population}"
+            txt = "Clinic Capacity: " + str(self._clinic_capacity)
+            txt += f" Radius: {self._clinic_radius} km, Uncovered population: {self.uncovered_population}"
             if additional_clinic_locations is not None:
                 txt += f"\nNew clinics ({len(additional_clinic_locations)}) additional coverage: {self.population_near(additional_clinic_locations, exclude_already_covered=True)}"
             ax.text(
@@ -373,8 +424,8 @@ class State:
                 txt,
                 ha="center", va="top", transform=ax.transAxes
             )
-        fig.colorbar(image, ax=ax, label="Population")
-        ax.set_title(f"Population in {self._name}")
+        fig.colorbar(image, ax=ax, label="Uncovered population")
+        ax.set_title(f"Uncovered population in {self._name}")
 
         left, right, bottom, top = plotting_extent(
             self._population, self._transform
