@@ -53,7 +53,7 @@ class State:
         self._resolution = resolution
         self._clinic_capacity = clinic_capacity
 
-        states = gpd.read_file(r"gadm41_NGA_shp\gadm41_NGA_1.shp")
+        states = gpd.read_file("gadm41_NGA_shp/gadm41_NGA_1.shp")
         if states.crs is None:
             raise ValueError("The state boundaries have no CRS.")
 
@@ -99,6 +99,30 @@ class State:
     @property
     def population(self):
         return self._population
+
+    def project(self, lon, lat):
+        """Project longitude/latitude (EPSG:4326) to this state's local metric
+        CRS (meters, azimuthal equidistant centered on the state). Added so
+        external code (e.g. coverage-optimization solvers) can build its own
+        KD-tree-based distance queries consistent with this class's own.
+        """
+        return self._projector.transform(lon, lat)
+
+    @property
+    def cell_centers(self):
+        """Longitude/latitude centers of every cell in `population`, same shape.
+
+        Added for building candidate-site and demand-point coordinates outside
+        this class (e.g. for coverage-optimization code), using the exact same
+        grid alignment the class uses internally.
+
+        Returns:
+            tuple of np.ndarray: (lon, lat), each shaped like `population`.
+        """
+        rows, cols = np.indices(self._population.shape)
+        lon = self._transform.c + (cols + 0.5) * self._transform.a
+        lat = self._transform.f + (rows + 0.5) * self._transform.e
+        return lon, lat
 
     @property
     def clinics(self):
