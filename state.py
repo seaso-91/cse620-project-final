@@ -171,8 +171,7 @@ class State:
         }
 
         selected = facilities[
-            facilities["state_standard"].str.strip().eq(self._name)
-            & facilities["functional"].str.strip().eq("Functional")
+            facilities["functional"].str.strip().eq("Functional")
             & facilities["facility_type"].str.strip().isin(types)
         ].copy()
 
