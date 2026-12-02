@@ -99,7 +99,12 @@ class State:
     @property
     def population(self):
         return self._population
-
+    
+    @property
+    def uncovered_population_grid(self):
+        """Per-cell population remaining after existing clinics' capacity allocation."""
+        return self._masked_population
+    
     def project(self, lon, lat):
         """Project longitude/latitude (EPSG:4326) to this state's local metric
         CRS (meters, azimuthal equidistant centered on the state). Added so
