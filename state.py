@@ -446,7 +446,11 @@ class State:
             txt = "Clinic Capacity: " + str(self._clinic_capacity)
             txt += f" Radius: {self._clinic_radius} km, Uncovered population: {self.uncovered_population}"
             if additional_clinic_locations is not None:
-                txt += f"\nNew clinics ({len(additional_clinic_locations)}) additional coverage: {self.population_near(additional_clinic_locations, exclude_already_covered=True)}"
+                txt += (
+                    f"\nNew clinics ({len(additional_clinic_locations)}) population within "
+                    f"{self._clinic_radius} km (uncapacitated, no per-clinic capacity limit): "
+                    f"{self.population_near(additional_clinic_locations, exclude_already_covered=True)}"
+                )
             ax.text(
                 0.5, -0.1,
                 txt,
